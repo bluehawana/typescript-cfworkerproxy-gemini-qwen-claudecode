@@ -1,58 +1,87 @@
-把各家（Gemini，OpenAI）的模型 API 转换成 Claude 格式提供服务
+# Claude-format model gateway on Cloudflare Workers
 
-## 特性
+A Cloudflare Worker that accepts requests in the Anthropic Messages API format (`/v1/messages`) and translates them to other model providers: Google Gemini, OpenAI-compatible APIs and Qwen. Tools that speak the Messages API, such as Claude Code, can then be pointed at these models through one gateway URL.
 
-- 🚀 一键部署到 Cloudflare Workers
-- 🔄 兼容 Claude Code。配合 [One-Balance](https://github.com/glidea/one-balance) 低成本，0 费用使用 Claude Code
-- 📡 支持流式和非流式响应
-- 🛠️ 支持工具调用
-- 🎯 零配置，开箱即用
+Based on [glidea/claude-worker-proxy](https://github.com/glidea/claude-worker-proxy) (MIT). This repository adds a Qwen provider, an Anthropic-compatible pass-through route and local helper scripts for switching Claude Code between backends.
 
-## 快速部署
+## Features
 
-```bash
-git clone https://github.com/glidea/claude-worker-proxy
-cd claude-worker-proxy
-npm install
-wrangler login # 如果尚未安装：npm i -g wrangler@latest
-npm run deploycf
+- Request and response translation between the Messages API and Gemini, OpenAI-compatible and Qwen APIs
+- Streaming (SSE) and non-streaming responses
+- Tool calls
+- Pass-through route for other Anthropic-compatible endpoints
+- Deploys to Cloudflare Workers with one command; no server to run
+- The provider API key is passed per request in `x-api-key`; the Worker stores no keys
+
+## Tech stack
+
+TypeScript, Cloudflare Workers, Wrangler, Bash helper scripts.
+
+## How it works
+
+```
+Client (Messages API)
+   POST {worker_url}/{type}/{provider_base_url}/v1/messages
+   x-api-key: <provider key>
+        |
+        v
+Cloudflare Worker (src/index.ts)
+   type = gemini | openai | qwen  -> convert request, call provider, convert response back
+   type = anyrouter               -> forward as-is with a Bearer token
 ```
 
-## 使用方法
+| File | Role |
+|---|---|
+| `src/index.ts` | Parses the path, selects the provider, handles errors |
+| `src/gemini.ts`, `src/openai.ts`, `src/qwen.ts` | Request and response conversion per provider, including streaming and tool calls |
+| `src/provider.ts`, `src/types.ts`, `src/utils.ts` | Shared interface, Messages API types, helpers |
+
+## Deploy
 
 ```bash
-# 例子：以 Claude 格式请求 Gemini 后端
-curl -X POST https://claude-worker-proxy.xxxx.workers.dev/gemini/https://generativelanguage.googleapis.com/v1beta/v1/messages \
-  -H "x-api-key: YOUR_GEMINI_API_KEY" \
+git clone https://github.com/bluehawana/typescript-cfworkerproxy-gemini-qwen-claudecode.git
+cd typescript-cfworkerproxy-gemini-qwen-claudecode
+pnpm install
+npx wrangler login
+pnpm run deploycf          # wrangler deploy
+# local development: pnpm run dev (port 8080)
+```
+
+## Usage
+
+```bash
+curl -X POST https://<your-worker>.workers.dev/gemini/https://generativelanguage.googleapis.com/v1beta/v1/messages \
+  -H "x-api-key: $GEMINI_API_KEY" \
   -H "Content-Type: application/json" \
-  -d '{
-    "model": "gemini-2.5-flash",
-    "messages": [
-      {"role": "user", "content": "Hello"}
-    ]
-  }'
+  -d '{"model": "gemini-2.5-flash", "max_tokens": 256, "messages": [{"role": "user", "content": "Hello"}]}'
 ```
 
-### 参数说明
+- Path format: `{worker_url}/{type}/{provider_base_url_with_version}/v1/messages`
+- `type`: `gemini`, `openai`, `qwen` or `anyrouter`
+- `x-api-key`: the target provider's API key
 
-- URL 格式：`{worker_url}/{type}/{provider_url_with_version}/v1/messages`
-- `type`: 目标厂商类型，目前支持 `gemini`, `openai`
-- `provider_url_with_version`: 目标厂商 API 基础地址
-- `x-api-key`: 目标厂商的 API Key
+### With Claude Code
 
-### 在 Claude Code 中使用
+Set the gateway as the base URL in `~/.claude/settings.json`, using your own key for the target provider (the provider must support function calling):
 
-```bash
-# 编辑 ~/.claude/settings.json
+```json
 {
   "env": {
-    "ANTHROPIC_BASE_URL": "https://claude-worker-proxy.xxxx.workers.dev/gemini/https://xxx.com/v1beta", # https://xxx.com/v1beta： 注意带版本号；需要支持函数调用！
-    "ANTHROPIC_API_KEY": "sk-xxxx",
-    "ANTHROPIC_MODEL": "gemini-2.5-pro", # 大模型，按需修改
-    "ANTHROPIC_SMALL_FAST_MODEL": "gemini-2.5-flash", # 小模型。也许你并不需要 ccr 那么强大的 route
+    "ANTHROPIC_BASE_URL": "https://<your-worker>.workers.dev/gemini/https://generativelanguage.googleapis.com/v1beta",
+    "ANTHROPIC_API_KEY": "<your Gemini API key>",
+    "ANTHROPIC_MODEL": "gemini-2.5-pro",
+    "ANTHROPIC_SMALL_FAST_MODEL": "gemini-2.5-flash",
     "API_TIMEOUT_MS": "600000"
   }
 }
-
-claude
 ```
+
+The `claude-use-*.sh` scripts in the repository root write this `env` block for a given provider (they overwrite `~/.claude/settings.json`, so back it up first). They read keys from a local `.env.local` (see `.env.example`), which must not be committed. See [CLAUDE_CODE_SETUP.md](CLAUDE_CODE_SETUP.md) and [ENVIRONMENT_SETUP.md](ENVIRONMENT_SETUP.md).
+
+## Status
+
+A personal experiment. There are no automated tests; `test-worker.sh` and `test-all-scripts.sh` are manual smoke tests against a deployed Worker.
+
+## License
+
+MIT. Original work copyright (c) 2025 wangyusong; see [LICENSE](LICENSE).
